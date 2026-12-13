@@ -1,27 +1,40 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, ServiceUnavailableException } from '@nestjs/common';
 import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 
 @Injectable()
 export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name);
-  private readonly pool: Pool;
+  private readonly pool: Pool | null;
 
   constructor() {
-    const connectionString = process.env.DATABASE_URL;
+    const connectionString = process.env.DATABASE_URL?.trim();
     if (!connectionString) {
-      throw new Error('DATABASE_URL is required. Copy .env.example to .env and configure PostgreSQL.');
+      this.logger.error('DATABASE_URL is not configured. API will boot in unconfigured-database mode until DATABASE_URL is set.');
+      this.pool = null;
+      return;
     }
+    const requiresSsl = process.env.PGSSLMODE === 'require' || connectionString.includes('sslmode=require');
     this.pool = new Pool({
       connectionString,
       max: Number(process.env.DB_POOL_MAX ?? 10),
       idleTimeoutMillis: 30_000,
       connectionTimeoutMillis: 5_000,
-      ssl: process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: true } : undefined,
+      ssl: requiresSsl ? { rejectUnauthorized: true } : undefined,
     });
     this.pool.on('error', (error) => this.logger.error('Unexpected PostgreSQL pool error', error.stack));
   }
 
+  private requirePool(): Pool {
+    if (!this.pool) {
+      throw new ServiceUnavailableException('PostgreSQL DATABASE_URL is not configured on this server.');
+    }
+    return this.pool;
+  }
+
   async onModuleInit(): Promise<void> {
+    if (!this.pool) {
+      return;
+    }
     try {
       await this.query('SELECT 1');
       this.logger.log('PostgreSQL connection verified');
@@ -31,15 +44,17 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    await this.pool.end();
+    if (this.pool) {
+      await this.pool.end();
+    }
   }
 
   query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []): Promise<QueryResult<T>> {
-    return this.pool.query<T>(sql, params);
+    return this.requirePool().query<T>(sql, params);
   }
 
   async transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect();
+    const client = await this.requirePool().connect();
     try {
       await client.query('BEGIN');
       const result = await work(client);
