@@ -1,0 +1,257 @@
+rules_version = '2';
+
+service cloud.firestore {
+
+  // ===============================================================
+  // Assumed Data Model
+  // ===============================================================
+  //
+  // PostgreSQL is the authoritative source of truth for all financial,
+  // relational, and transactional records. Cloud Firestore is strictly
+  // scoped to non-financial preferences, notifications, and support
+  // collaboration metadata.
+  //
+  // Authentication & Server-Minted Custom Claims (request.auth.token):
+  //   - request.auth.uid: string (PostgreSQL user UUID via Custom Token, or Google/Firebase UID for linked OAuth accounts)
+  //   - pgUserId: string (PostgreSQL user UUID minted by server Custom Token; accepted alongside request.auth.uid by isOwner())
+  //   - platformRole: 'SUPER_ADMIN' | 'DEVELOPER' | 'ADMIN' | null
+  //   - orgIds: map<string, bool> (organization UUID -> true for active memberships / Admin scopes)
+  //   - orgRoles: map<string, string> (organization UUID -> 'OWNER' | 'MANAGER' | 'ACCOUNTANT' | 'SUPERVISOR' | 'ATTENDANT' | 'FLEET_CUSTOMER' | 'CUSTOMER')
+  //
+  // 1. Collection: user_preferences
+  //    Document ID: {userId} (must satisfy isOwner(userId): matches request.auth.uid or request.auth.token.pgUserId)
+  //    Fields:
+  //      - reducedMotion: bool (required)
+  //      - compactTables: bool (required)
+  //      - notificationsEnabled: bool (required)
+  //      - defaultStationId: string (size <= 64) or null (optional)
+  //      - updatedAt: timestamp (required)
+  //
+  // 2. Collection: organizations/{orgId}/notifications
+  //    Document ID: {notificationId} (created/deleted exclusively by NestJS Admin SDK)
+  //    Fields (client-mutable subset):
+  //      - read: bool (mutable by org member / SUPER_ADMIN)
+  //      - readAt: timestamp or null (optional, mutable by org member / SUPER_ADMIN)
+  //    All other backend-written fields (e.g., organizationId, createdAt, title, body) are immutable.
+  //
+  // 3. Collection: organizations/{orgId}/support_threads
+  //    Document ID: {threadId}
+  //    Fields:
+  //      - organizationId: string (required, immutable, must equal orgId)
+  //      - createdBy: string (required, immutable, 1..128 chars, must satisfy isOwner(createdBy) on create)
+  //      - subject: string (required, immutable, 1..160 chars)
+  //      - status: string (required, 'OPEN' on create; 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' on update by SUPER_ADMIN or scoped ADMIN)
+  //      - createdAt: timestamp (optional, immutable)
+  //      - updatedAt: timestamp (optional)
+  //
+  // 4. Subcollection: organizations/{orgId}/support_threads/{threadId}/messages
+  //    Document ID: {messageId} (immutable once created; update/delete denied)
+  //    Fields:
+  //      - senderId: string (required, 1..128 chars, must satisfy isOwner(senderId) on create)
+  //      - body: string (required, 1..2000 chars)
+  //      - createdAt: timestamp (optional)
+  //      - threadId: string (optional, must equal threadId if present)
+  //      - organizationId: string (optional, must equal orgId if present)
+  //
+  // ===============================================================
+
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated()
+        && userId is string
+        && userId.size() >= 1
+        && userId.size() <= 128
+        && (
+          request.auth.uid == userId
+          || ('pgUserId' in request.auth.token
+              && request.auth.token.pgUserId is string
+              && request.auth.token.pgUserId.size() >= 1
+              && request.auth.token.pgUserId == userId)
+        );
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data)
+        || isOwner(request.resource.data.uid);
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == resource.data.uid;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated()
+        && 'platformRole' in request.auth.token
+        && request.auth.token.platformRole == 'SUPER_ADMIN';
+    }
+
+    function isPlatformAdmin() {
+      return isAuthenticated()
+        && 'platformRole' in request.auth.token
+        && request.auth.token.platformRole == 'ADMIN';
+    }
+
+    function hasOrgAccess(orgId) {
+      return isAuthenticated()
+        && 'orgIds' in request.auth.token
+        && request.auth.token.orgIds is map
+        && orgId in request.auth.token.orgIds
+        && request.auth.token.orgIds[orgId] == true;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string
+        && request.resource.data[field].size() >= minLen
+        && request.resource.data[field].size() <= maxLen;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUserPreferences(data) {
+      return hasOnlyAllowedFields([
+          'reducedMotion',
+          'compactTables',
+          'notificationsEnabled',
+          'defaultStationId',
+          'updatedAt'
+        ])
+        && hasRequiredFields([
+          'reducedMotion',
+          'compactTables',
+          'notificationsEnabled',
+          'updatedAt'
+        ])
+        && data.reducedMotion is bool
+        && data.compactTables is bool
+        && data.notificationsEnabled is bool
+        && (!('defaultStationId' in data)
+            || data.defaultStationId == null
+            || (data.defaultStationId is string && data.defaultStationId.size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationReadUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt'])
+        && 'read' in request.resource.data
+        && request.resource.data.read is bool
+        && (!('readAt' in request.resource.data)
+            || request.resource.data.readAt == null
+            || request.resource.data.readAt is timestamp);
+    }
+
+    function isValidSupportThread(data, orgId) {
+      return hasOnlyAllowedFields([
+          'organizationId',
+          'createdBy',
+          'subject',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && hasRequiredFields(['organizationId', 'createdBy', 'subject', 'status'])
+        && data.organizationId is string
+        && data.organizationId == orgId
+        && data.createdBy is string
+        && data.createdBy.size() >= 1
+        && data.createdBy.size() <= 128
+        && validStringLength('subject', 1, 160)
+        && data.status in ['OPEN', 'IN_PROGRESS', 'RESOLVED']
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidSupportMessage(data, orgId, threadId) {
+      return hasOnlyAllowedFields([
+          'senderId',
+          'body',
+          'createdAt',
+          'threadId',
+          'organizationId'
+        ])
+        && hasRequiredFields(['senderId', 'body'])
+        && data.senderId is string
+        && data.senderId.size() >= 1
+        && data.senderId.size() <= 128
+        && validStringLength('body', 1, 2000)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('threadId' in data)
+            || (data.threadId is string && data.threadId == threadId))
+        && (!('organizationId' in data)
+            || (data.organizationId is string && data.organizationId == orgId));
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // User UI and notification preferences (owner-only read/create/update; no delete)
+    match /user_preferences/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && isValidUserPreferences(request.resource.data);
+      allow update: if isOwner(userId)
+        && isValidUserPreferences(request.resource.data);
+      allow delete: if false;
+    }
+
+    // Organization-scoped notifications (backend-written via Admin SDK; read-state ack by org members)
+    match /organizations/{orgId}/notifications/{notificationId} {
+      allow read: if isSuperAdmin() || hasOrgAccess(orgId);
+      allow create, delete: if false;
+      allow update: if (isSuperAdmin() || hasOrgAccess(orgId))
+        && isValidNotificationReadUpdate();
+    }
+
+    // Organization-scoped support threads & immutable collaboration messages
+    match /organizations/{orgId}/support_threads/{threadId} {
+      allow read: if isSuperAdmin() || hasOrgAccess(orgId);
+      allow create: if hasOrgAccess(orgId)
+        && isValidSupportThread(request.resource.data, orgId)
+        && isOwner(request.resource.data.createdBy)
+        && request.resource.data.status == 'OPEN';
+      allow update: if (isSuperAdmin() || (isPlatformAdmin() && hasOrgAccess(orgId)))
+        && isValidSupportThread(request.resource.data, orgId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && areImmutableFieldsUnchanged(['organizationId', 'createdBy', 'subject', 'createdAt']);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow read: if isSuperAdmin() || hasOrgAccess(orgId);
+        allow create: if (isSuperAdmin() || hasOrgAccess(orgId))
+          && isValidSupportMessage(request.resource.data, orgId, threadId)
+          && isOwner(request.resource.data.senderId)
+          && existsAfter(/databases/$(database)/documents/organizations/$(orgId)/support_threads/$(threadId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

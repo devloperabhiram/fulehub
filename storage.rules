@@ -1,0 +1,52 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return isAuthenticated() && request.auth.token.platformRole == 'SUPER_ADMIN';
+    }
+
+    function hasOrgAccess(orgId) {
+      return isAuthenticated()
+        && request.auth.token.orgIds != null
+        && request.auth.token.orgIds[orgId] == true;
+    }
+
+    function isAllowedDocumentType() {
+      return request.resource.contentType.matches('application/pdf')
+        || request.resource.contentType.matches('image/.*')
+        || request.resource.contentType.matches('text/csv')
+        || request.resource.contentType.matches('application/vnd\\.openxmlformats-officedocument\\..*')
+        || request.resource.contentType.matches('application/vnd\\.ms-excel');
+    }
+
+    function isWithinSizeLimit() {
+      return request.resource.size > 0 && request.resource.size <= 10 * 1024 * 1024;
+    }
+
+    // Platform-level documents (Super Admin only)
+    match /platform/{allPaths=**} {
+      allow read: if isSuperAdmin();
+      allow create, update: if isSuperAdmin() && isWithinSizeLimit() && isAllowedDocumentType();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Tenant-isolated organization documents
+    match /organizations/{orgId}/{allPaths=**} {
+      allow read: if isSuperAdmin() || hasOrgAccess(orgId);
+      allow create, update: if (isSuperAdmin() || hasOrgAccess(orgId))
+        && isWithinSizeLimit()
+        && isAllowedDocumentType();
+      allow delete: if isSuperAdmin();
+    }
+
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

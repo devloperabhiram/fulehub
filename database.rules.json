@@ -1,0 +1,30 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "presence": {
+      "platform": {
+        "$userId": {
+          ".read": "auth != null && (auth.token.platformRole == 'SUPER_ADMIN' || auth.token.platformRole == 'DEVELOPER' || auth.uid == $userId || auth.token.pgUserId == $userId)",
+          ".write": "auth != null && (auth.uid == $userId || auth.token.pgUserId == $userId) && (!newData.exists() || (newData.hasChildren(['online', 'updatedAt']) && newData.child('online').isBoolean()))"
+        }
+      },
+      "organizations": {
+        "$orgId": {
+          ".read": "auth != null && (auth.token.platformRole == 'SUPER_ADMIN' || (auth.token.orgIds != null && auth.token.orgIds[$orgId] == true))",
+          "$userId": {
+            ".write": "auth != null && (auth.uid == $userId || auth.token.pgUserId == $userId) && auth.token.orgIds != null && auth.token.orgIds[$orgId] == true && (!newData.exists() || (newData.hasChildren(['online', 'updatedAt']) && newData.child('online').isBoolean()))"
+          }
+        }
+      }
+    },
+    "status_events": {
+      "organizations": {
+        "$orgId": {
+          ".read": "auth != null && (auth.token.platformRole == 'SUPER_ADMIN' || (auth.token.orgIds != null && auth.token.orgIds[$orgId] == true))",
+          ".write": false
+        }
+      }
+    }
+  }
+}

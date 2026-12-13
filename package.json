@@ -1,0 +1,27 @@
+{
+  "name": "fuelverse-phase1",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FUELVERSE Phase 1 foundation: web workspace and NestJS API",
+  "workspaces": ["apps/web", "apps/api"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "predev": "node scripts/ensure-postgres.mjs",
+    "dev": "concurrently -k -n API,WEB,PY,AUTO,NATIVE -c cyan,green,yellow,magenta,blue \"npm run dev -w @fuelverse/api\" \"npm run dev -w @fuelverse/web\" \"python engines/python-engine/server.py\" \"python engines/automation-engine/server.py\" \"engines/native-engine/bin/fuelverse-native-engine.exe --port 8003\"",
+    "dev:web": "npm run dev -w @fuelverse/web",
+    "dev:api": "npm run dev -w @fuelverse/api",
+    "build": "npm run build -w @fuelverse/api && npm run build -w @fuelverse/web",
+    "test": "npm run test -w @fuelverse/api",
+    "test:python": "python -m unittest discover -s engines/python-engine -p \"test_*.py\" -v && python -m unittest discover -s engines/automation-engine -p \"test_*.py\" -v",
+    "engines:python": "python engines/python-engine/server.py",
+    "engines:automation": "python engines/automation-engine/server.py",
+    "engines:native": "engines/native-engine/bin/fuelverse-native-engine.exe",
+    "engines:java": "java -cp engines/java-hub/out com.fuelverse.hub.JavaHandlerHubServer",
+    "typecheck": "npm run typecheck -w @fuelverse/api && npm run typecheck -w @fuelverse/web",
+    "db:migrate": "npm run db:migrate -w @fuelverse/api",
+    "db:bootstrap": "npm run db:bootstrap -w @fuelverse/api"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1"
+  }
+}
