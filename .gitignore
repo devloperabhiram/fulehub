@@ -5,6 +5,7 @@ build/
 out/
 coverage/
 .firebase/
+.vercel/
 __pycache__/
 *.pyc
 *.class
@@ -23,3 +24,6 @@ firebase-service-account.json
 *.log
 .DS_Store
 *.tsbuildinfo
+
+.vercel
+.env*

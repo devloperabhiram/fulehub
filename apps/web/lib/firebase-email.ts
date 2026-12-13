@@ -46,7 +46,11 @@ function getSafeActionCodeSettings() {
   if (typeof window === 'undefined') return undefined;
   const host = window.location.hostname.toLowerCase();
   const isAuthorizedOrigin =
-    host === 'localhost' || host.endsWith('.firebaseapp.com') || host.endsWith('.web.app');
+    host === 'localhost' ||
+    host.endsWith('.firebaseapp.com') ||
+    host.endsWith('.web.app') ||
+    host === 'fuelverse.vercel.app' ||
+    host === 'fuelverse-devloperabhiram-4455.vercel.app';
   return isAuthorizedOrigin ? { url: `${window.location.origin}/auth/action`, handleCodeInApp: false } : undefined;
 }
 

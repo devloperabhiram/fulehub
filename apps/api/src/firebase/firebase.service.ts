@@ -386,12 +386,19 @@ export class FirebaseService implements OnModuleInit {
   }
 
   private defaultActionUrl(): string | undefined {
-    const origin = process.env.WEB_ORIGIN?.split(',')[0]?.trim();
+    const origin =
+      process.env.WEB_ORIGIN?.split(',')[0]?.trim() ||
+      (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined);
     if (!origin) return undefined;
     try {
       const parsed = new URL(origin);
       const host = parsed.hostname.toLowerCase();
-      if (host === 'localhost' || host.endsWith('.firebaseapp.com') || host.endsWith('.web.app')) {
+      if (
+        host === 'localhost' ||
+        host.endsWith('.firebaseapp.com') ||
+        host.endsWith('.web.app') ||
+        host.endsWith('.vercel.app')
+      ) {
         return `${parsed.origin}/auth/action`;
       }
     } catch {

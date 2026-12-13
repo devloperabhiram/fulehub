@@ -13,7 +13,11 @@ async function bootstrap() {
   const app = await NestFactory.create(AppModule, { bufferLogs: true });
   app.use(helmet());
   app.enableCors({
-    origin: (process.env.WEB_ORIGIN ?? 'http://localhost:3000').split(',').map((value) => value.trim()),
+    origin: [
+      ...(process.env.WEB_ORIGIN ?? 'http://localhost:3000').split(',').map((value) => value.trim()),
+      'https://fuelverse.vercel.app',
+      'https://fuelverse-devloperabhiram-4455.vercel.app',
+    ].filter(Boolean),
     credentials: false,
   });
   app.setGlobalPrefix('api');
